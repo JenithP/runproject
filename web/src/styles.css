@@ -153,3 +153,10 @@ tr.editing td select + input, tr.editing td input + select { margin-top: 4px; }
 .hbar-val { text-align: right; color: var(--muted); }
 .small { font-size: 12px; }
 @media (max-width: 560px) { .hbar-row { grid-template-columns: 84px 1fr 80px; font-size: 13px; } }
+
+/* 인증 기록 이름 검색 */
+.rec-head { flex-wrap: wrap; margin-bottom: 10px; }
+.name-search { display: flex; align-items: center; gap: 6px; }
+.name-search input { width: 180px; }
+.name-search .btn { white-space: nowrap; }
+@media (max-width: 560px) { .name-search { width: 100%; } .name-search input { flex: 1; width: auto; font-size: 16px; } }

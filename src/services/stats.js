@@ -14,16 +14,35 @@ export async function weeklyCount(userId, range = thisWeekRange()) {
   }).length;
 }
 
+// 순위용 회원 목록 캐시: '내 기록' 볼 때마다 전체 회원을 읽지 않도록 5분간 재사용
+const RANK_TTL_MS = 5 * 60 * 1000;
+let rankCache = { at: 0, list: [] };
+
+async function getRankUsers() {
+  if (Date.now() - rankCache.at < RANK_TTL_MS) return rankCache.list;
+  const snap = await users().get();
+  // 등록 회원 + 건강인증 일괄등록으로 생긴 임시(offline) 회원 포함
+  const list = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .filter((u) => u.registered === true || u.offline === true)
+    .map(({ id, department, totals }) => ({ id, department, totals }));
+  rankCache = { at: Date.now(), list };
+  return list;
+}
+
 /**
  * 부서순위 / 전체순위 (누적 인증 횟수 기준 내림차순, 동점은 누적거리).
+ * 다른 회원 점수는 최대 5분 전 값, 본인(self)은 방금 읽은 최신 값을 쓴다.
  * @returns { overallRank, overallTotal, deptRank, deptTotal }
  */
-export async function getRankings(userId) {
-  // 등록 회원 + 건강인증 일괄등록으로 생긴 임시(offline) 회원 포함
-  const snap = await users().get();
-  const all = snap.docs
-    .map((d) => ({ id: d.id, ...d.data() }))
-    .filter((u) => u.registered === true || u.offline === true);
+export async function getRankings(userId, self) {
+  const cached = await getRankUsers();
+  const all = self
+    ? [
+        ...cached.filter((u) => u.id !== String(userId)),
+        { id: String(userId), department: self.department, totals: self.totals },
+      ]
+    : cached;
 
   const score = (u) => ({
     count: u.totals?.totalCount || 0,
@@ -147,11 +166,11 @@ export async function departmentStats({ start, end } = {}) {
 export async function listRecordsInRange({ start, end, department, gender } = {}) {
   const s = toDateKey(start);
   const e = toDateKey(end);
-  const [snap, userSnap] = await Promise.all([
-    records().where('date', '>=', s).where('date', '<=', e).get(),
-    users().get(), // 러닝 기록엔 지역-구역이 없어서 회원 소속(unit)으로 채움
-  ]);
-  const unitOf = new Map(userSnap.docs.map((d) => [d.id, d.data().unit || '']));
+  const snap = await records().where('date', '>=', s).where('date', '<=', e).get();
+  // 지역-구역이 없는 기록(앱 인증)은 회원 소속(unit)으로 채움 — 필요한 회원만 읽는다
+  const needUnit = [...new Set(snap.docs.map((d) => d.data()).filter((r) => !r.unit && r.userId).map((r) => r.userId))];
+  const userDocs = needUnit.length ? await db.getAll(...needUnit.map((id) => users().doc(id))) : [];
+  const unitOf = new Map(userDocs.map((d) => [d.id, d.data()?.unit || '']));
   const rows = [];
   for (const doc of snap.docs) {
     const r = doc.data();

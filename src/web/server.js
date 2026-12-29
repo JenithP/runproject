@@ -46,6 +46,10 @@ function adminAuth(req, res, next) {
 const asyncH = (fn) => (req, res) =>
   Promise.resolve(fn(req, res)).catch((e) => {
     console.error('[api]', e);
+    // Firestore 일일 사용량 초과 (gRPC 8)
+    if (e?.code === 8) {
+      return res.status(503).json({ error: 'DB 하루 사용 한도를 넘었어요. 한도가 초기화된 뒤 다시 조회해 주세요.' });
+    }
     res.status(500).json({ error: e.message });
   });
 

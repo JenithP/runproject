@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { api } from '../api.js';
-import { todayStr, DEPARTMENTS, sportCategories } from '../lib.js';
+import { todayStr, DEPARTMENTS, sportCategories, summarize } from '../lib.js';
 
 // 'YYYY-MM-DD' → '11.9'
 const shortDate = (d = '') => {
@@ -45,7 +45,18 @@ function RecordRow({ r, onSaved, onDeleted }) {
     try {
       await api.updateRecord(r.id, form);
       setEditing(false);
-      onSaved({ ...r, ...form, edited: true });
+      // 서버 저장 규칙과 같게: 앞뒤 공백 제거, 빈 종목은 '기타'
+      const t = (v) => String(v || '').trim();
+      onSaved({
+        ...r,
+        ...form,
+        department: t(form.department),
+        unit: t(form.unit),
+        name: t(form.name),
+        sport: t(form.sport) || '기타',
+        certReason: form.certified === '인정' ? '' : r.certReason,
+        edited: true,
+      });
     } catch (e) {
       setErr(e.message);
     } finally {
@@ -173,6 +184,9 @@ function RosterEditor({ month: initMonth, roster, onSaved, onClose }) {
   );
 }
 
+// 이름 비교용: 띄어쓰기·대소문자 무시 ("박하늘 b" = "박하늘B")
+const normName = (s) => String(s || '').normalize('NFC').replace(/\s+/g, '').toLowerCase();
+
 const SORT_LABEL = { date: '날짜순', name: '이름순', count: '횟수순' };
 
 export default function Dashboard() {
@@ -181,10 +195,10 @@ export default function Dashboard() {
   const [department, setDepartment] = useState('');
   const [sortBy, setSortBy] = useState('date');
 
-  const [board, setBoard] = useState([]);
-  const [depts, setDepts] = useState([]);
-  const [daily, setDaily] = useState([]);
-  const [recs, setRecs] = useState([]);
+  // DB 읽기량을 아끼려고 기간 기록을 한 번만 받아 두고, 통계는 모두 여기서 계산
+  const [allRecs, setAllRecs] = useState([]);
+  const [range, setRange] = useState({ start, end }); // 실제로 조회된 기간
+  const [nameQuery, setNameQuery] = useState('');
   const [roster, setRoster] = useState({ months: {} });
   const [editRoster, setEditRoster] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -194,19 +208,10 @@ export default function Dashboard() {
     setLoading(true);
     setErr('');
     try {
-      const q = { start, end };
-      const [b, d, day, rs, ro] = await Promise.all([
-        api.leaderboard({ ...q, department, sortBy: 'count' }),
-        api.departments(q),
-        api.daily(q),
-        api.records({ ...q, department }),
-        api.getRoster(),
-      ]);
-      setBoard(b);
-      setDepts(d);
-      setDaily(day);
-      setRecs(rs);
+      const [rs, ro] = await Promise.all([api.records({ start, end }), api.getRoster()]);
+      setAllRecs(rs);
       setRoster(ro);
+      setRange({ start, end });
     } catch (e) {
       setErr(e.message);
     } finally {
@@ -214,27 +219,15 @@ export default function Dashboard() {
     }
   }
 
-  // 수정/삭제 후 집계(랭킹·부서·추이)만 다시 불러옴
-  async function reloadStats() {
-    try {
-      const q = { start, end };
-      const [b, d, day] = await Promise.all([
-        api.leaderboard({ ...q, department, sortBy: 'count' }),
-        api.departments(q),
-        api.daily(q),
-      ]);
-      setBoard(b);
-      setDepts(d);
-      setDaily(day);
-    } catch (e) {
-      setErr(e.message);
-    }
-  }
-
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const inRange = allRecs.filter((r) => r.date >= range.start && r.date <= range.end);
+  const recs = department ? inRange.filter((r) => r.department === department) : inRange;
+  const { depts, daily } = summarize(inRange); // 부서별·일별은 전체 부서 기준
+  const { board } = summarize(recs);
 
   // 랭킹: 이름순이면 이름, 그 외엔 인증 횟수순 (정렬만 바꿔도 즉시 반영)
   const boardByName = sortBy === 'name';
@@ -253,6 +246,10 @@ export default function Dashboard() {
     return byDate || byName;
   });
 
+  // 이름 검색 (조회된 기간 안에서 즉시 필터)
+  const nameKey = normName(nameQuery);
+  const shownRecs = nameKey ? sortedRecs.filter((r) => normName(r.name).includes(nameKey)) : sortedRecs;
+
   const preset = (days) => {
     setStart(todayStr(-days + 1));
     setEnd(todayStr(0));
@@ -263,7 +260,11 @@ export default function Dashboard() {
     setExporting(true);
     setErr('');
     try {
-      const rows = await api.records({ start, end, department });
+      // 이미 조회한 기간이면 화면 데이터를 그대로 사용
+      const rows =
+        start === range.start && end === range.end && allRecs.length
+          ? recs
+          : (await api.records({ start, end, department }));
       const data = rows.map((r) => ({
         날짜: r.date,
         부서: r.department,
@@ -288,7 +289,7 @@ export default function Dashboard() {
   const maxDaily = Math.max(1, ...daily.map((d) => d.count));
 
   // 부서별: 기간 참여 인원 vs 종료일이 속한 달의 출결재적
-  const rosterMonth = end.slice(0, 7);
+  const rosterMonth = range.end.slice(0, 7);
   const monthRoster = roster.months[rosterMonth] || {};
   const deptMap = new Map(depts.map((d) => [d.department, d]));
   const deptNames = [
@@ -371,9 +372,29 @@ export default function Dashboard() {
 
       {/* 인증 기록 (날짜/부서/지역-구역/이름/종목) — 관리자 수정/삭제 */}
       <section className="card">
-        <h2>📋 인증 기록 ({recs.length}건 · {SORT_LABEL[sortBy]})</h2>
+        <div className="card-head rec-head">
+          <h2>
+            📋 인증 기록 ({nameKey ? `${shownRecs.length} / ${recs.length}` : recs.length}건 · {SORT_LABEL[sortBy]})
+          </h2>
+          <div className="name-search">
+            <input
+              type="text"
+              value={nameQuery}
+              onChange={(e) => setNameQuery(e.target.value)}
+              placeholder="🔍 이름 검색"
+              aria-label="인증 기록 이름 검색"
+            />
+            {nameQuery && (
+              <button className="btn ghost sm" onClick={() => setNameQuery('')}>지우기</button>
+            )}
+          </div>
+        </div>
         {recs.length === 0 ? (
           <p className="muted">데이터가 없습니다.</p>
+        ) : shownRecs.length === 0 ? (
+          <p className="muted">
+            {range.start} ~ {range.end} 기록에 '{nameQuery.trim()}' 이름이 없습니다. 기간이나 부서를 바꿔 다시 조회해 보세요.
+          </p>
         ) : (
           <div className="table-scroll">
             <table className="table">
@@ -383,17 +404,15 @@ export default function Dashboard() {
                 </tr>
               </thead>
               <tbody>
-                {sortedRecs.map((r) => (
+                {shownRecs.map((r) => (
                   <RecordRow
                     key={r.id}
                     r={r}
                     onSaved={(nr) => {
-                      setRecs((list) => list.map((x) => (x.id === nr.id ? nr : x)));
-                      reloadStats();
+                      setAllRecs((list) => list.map((x) => (x.id === nr.id ? nr : x)));
                     }}
                     onDeleted={(id) => {
-                      setRecs((list) => list.filter((x) => x.id !== id));
-                      reloadStats();
+                      setAllRecs((list) => list.filter((x) => x.id !== id));
                     }}
                   />
                 ))}

@@ -25,9 +25,6 @@ async function req(method, url, body) {
 export const api = {
   login: (password) => req('POST', '/api/login', { password }),
 
-  leaderboard: (q) => req('GET', `/api/stats/leaderboard?${new URLSearchParams(clean(q))}`),
-  departments: (q) => req('GET', `/api/stats/departments?${new URLSearchParams(clean(q))}`),
-  daily: (q) => req('GET', `/api/stats/daily?${new URLSearchParams(clean(q))}`),
   records: (q) => req('GET', `/api/stats/records?${new URLSearchParams(clean(q))}`),
   updateRecord: (id, b) => req('PATCH', `/api/records/${encodeURIComponent(id)}`, b),
   deleteRecord: (id) => req('DELETE', `/api/records/${encodeURIComponent(id)}`),

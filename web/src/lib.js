@@ -41,3 +41,46 @@ export function sportCategories(text = '') {
   const out = SPORT_RULES.filter(([, kws]) => kws.some((k) => t.includes(k))).map(([name]) => name);
   return out.length ? out : ['기타'];
 }
+
+/** 기록 목록 → 랭킹/부서별/일별 집계 (불인정 제외) */
+export function summarize(records) {
+  const board = new Map();
+  const depts = new Map();
+  const daily = new Map();
+  const get = (map, key, init) => {
+    if (!map.has(key)) map.set(key, init());
+    return map.get(key);
+  };
+  for (const r of records) {
+    if (r.certified === '불인정') continue;
+    const u = get(board, r.userId, () => ({
+      userId: r.userId, name: r.name, department: r.department, count: 0, sports: {}, days: new Set(),
+    }));
+    u.count += 1;
+    u.sports[r.sport] = (u.sports[r.sport] || 0) + 1;
+    u.days.add(r.date);
+
+    const dept = r.department || '미지정';
+    const d = get(depts, dept, () => ({ department: dept, count: 0, members: new Set() }));
+    d.count += 1;
+    d.members.add(r.userId);
+
+    const day = get(daily, r.date, () => ({ date: r.date, count: 0, members: new Set() }));
+    day.count += 1;
+    day.members.add(r.userId);
+  }
+  const withMembers = ({ members, ...a }) => ({ ...a, memberCount: members.size });
+  return {
+    board: [...board.values()]
+      .map(({ days, sports, ...a }) => ({
+        ...a,
+        dayCount: days.size,
+        sports: Object.entries(sports)
+          .map(([sport, count]) => ({ sport, count }))
+          .sort((a, b) => b.count - a.count),
+      }))
+      .sort((a, b) => b.count - a.count || b.dayCount - a.dayCount),
+    depts: [...depts.values()].map(withMembers).sort((a, b) => b.count - a.count),
+    daily: [...daily.values()].map(withMembers).sort((a, b) => (a.date < b.date ? -1 : 1)),
+  };
+}

@@ -17,7 +17,7 @@ export async function showMyRecord(ctx) {
   const t = user.totals || {};
   const [week, ranks, settings] = await Promise.all([
     weeklyCount(ctx.from.id),
-    getRankings(ctx.from.id),
+    getRankings(ctx.from.id, user),
     getSettings(),
   ]);
   const tier = computeTier(t.totalCount || 0, settings.tiers);
